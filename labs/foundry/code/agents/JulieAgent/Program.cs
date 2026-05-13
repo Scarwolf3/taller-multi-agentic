@@ -195,6 +195,60 @@ async Task EnsureAgent(string agentName, AgentDefinition agentDefinition)
     }
 }
 
+async Task DebugListProjectAgents()
+{
+    Console.WriteLine("[DEBUG] Verificando presencia de agentes en el proyecto Foundry:");
+    foreach (var agentName in new[] { SqlAgent.Name, MarketingAgent.Name, JulieOrchestrator.Name })
+    {
+        try
+        {
+            var agent = projectClient.Agents.GetAgent(agentName);
+            Console.WriteLine($"  - {agentName} encontrado. ID: {agent.Value.Name}");
+        }
+        catch (ClientResultException ex) when (ex.Status == 404)
+        {
+            Console.WriteLine($"  - {agentName} NO encontrado.");
+        }
+    }
+    Console.WriteLine("[DEBUG] Fin de verificación de agentes.");
+}
+
+Task DebugTestSubAgents(ProjectConversation conversation)
+{
+    Console.WriteLine("[DEBUG] Probando SqlAgent directamente...");
+    try
+    {
+        var sqlClient = projectClient.OpenAI.GetProjectResponsesClientForAgent(
+            defaultAgent: SqlAgent.Name,
+            defaultConversationId: conversation.Id);
+        var sqlResponseResult = sqlClient.CreateResponse("Genera la consulta SQL para segmentar clientes cuya categoría favorita sea Bikes.");
+        var sqlResponse = sqlResponseResult.Value;
+        Console.WriteLine($"[DEBUG] SqlAgent output text: {sqlResponse.GetOutputText()}");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[DEBUG] SqlAgent test falló: {ex.Message}");
+    }
+
+    Console.WriteLine("[DEBUG] Probando MarketingAgent directamente...");
+    try
+    {
+        var marketingClient = projectClient.OpenAI.GetProjectResponsesClientForAgent(
+            defaultAgent: MarketingAgent.Name,
+            defaultConversationId: conversation.Id);
+        var marketingResponseResult = marketingClient.CreateResponse("Genera un mensaje de marketing para el cliente Juan Pérez cuya categoría favorita es Bikes.");
+        var marketingResponse = marketingResponseResult.Value;
+        Console.WriteLine($"[DEBUG] MarketingAgent output text: {marketingResponse.GetOutputText()}");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[DEBUG] MarketingAgent test falló: {ex.Message}");
+    }
+
+    Console.WriteLine("[DEBUG] Fin de prueba de sub-agentes.");
+    return Task.CompletedTask;
+}
+
 
 // Crear los 3 agentes
 await EnsureAgent(SqlAgent.Name, SqlAgent.GetAgentDefinition(modelDeployment, dbStructure, openApiSpecJson));
@@ -204,12 +258,17 @@ await EnsureAgent(JulieOrchestrator.Name, JulieOrchestrator.GetAgentDefinition(m
 Console.WriteLine();
 Console.WriteLine("[Foundry] Todos los agentes están listos.");
 
-// =====================================================================
-//  FASE 2: Chat interactivo con Julie
-// =====================================================================
+    // Mostrar el inventario de agentes del proyecto para depuración.
+    await DebugListProjectAgents();
+
+    // =====================================================================
+    //  FASE 2: Chat interactivo con Julie
+    // =====================================================================
 
 ProjectConversation conversation = projectClient.OpenAI.Conversations.CreateProjectConversation();
 Console.WriteLine($"[Foundry] Conversación creada: {conversation.Id}");
+
+await DebugTestSubAgents(conversation);
 
 ProjectResponsesClient responseClient = projectClient.OpenAI.GetProjectResponsesClientForAgent(
     defaultAgent: JulieOrchestrator.Name,
@@ -237,6 +296,7 @@ while (true)
         // --- DEBUG ---
         Console.WriteLine();
         Console.WriteLine($"  [DEBUG] Status: {response.Status}");
+        Console.WriteLine($"  [DEBUG] OutputItems count: {response.OutputItems?.Count ?? 0}");
 
         // Serializar response completo a JSON para ver la estructura
         try
@@ -262,6 +322,24 @@ while (true)
             }
         }
 
+        if (response.OutputItems?.Count > 0)
+        {
+            int outputIndex = 0;
+            foreach (var outputItem in response.OutputItems)
+            {
+                outputIndex++;
+                try
+                {
+                    var itemJson = JsonSerializer.Serialize(outputItem, new JsonSerializerOptions { WriteIndented = true, MaxDepth = 10 });
+                    Console.WriteLine($"  [DEBUG] OutputItem #{outputIndex}: {(itemJson.Length > 1000 ? itemJson[..1000] + "..." : itemJson)}");
+                }
+                catch
+                {
+                    Console.WriteLine($"  [DEBUG] OutputItem #{outputIndex}: {outputItem}");
+                }
+            }
+        }
+
         var outputText = response.GetOutputText();
         if (!string.IsNullOrEmpty(outputText))
         {
@@ -281,7 +359,6 @@ while (true)
                 foreach (var ci in convItems)
                 {
                     count++;
-                    // Serializar cada conversation item
                     try
                     {
                         var ciJson = JsonSerializer.Serialize(ci, new JsonSerializerOptions { WriteIndented = true, MaxDepth = 10 });
@@ -291,6 +368,17 @@ while (true)
                     {
                         Console.WriteLine($"  [DEBUG] ConvItem #{count}: {ci}");
                     }
+
+                    try
+                    {
+                        var createdBy = ci.GetType().GetProperty("CreatedBy")?.GetValue(ci);
+                        if (createdBy != null)
+                        {
+                            var creatorJson = JsonSerializer.Serialize(createdBy, new JsonSerializerOptions { WriteIndented = true, MaxDepth = 5 });
+                            Console.WriteLine($"    [DEBUG] ConvItem.CreatedBy: {creatorJson}");
+                        }
+                    }
+                    catch { }
                 }
                 Console.WriteLine($"  [DEBUG] Total conversation items: {count}");
             }
